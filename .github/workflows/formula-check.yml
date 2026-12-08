@@ -1,0 +1,79 @@
+name: Formula check
+
+# TRUST MODEL (REV-14912)
+#
+# This is the tap's required check, so nothing it runs may come from the pull
+# request it is judging. `pull_request_target` takes this workflow file from the
+# base branch, the only checkout is the base branch, and the verifier runs from
+# that checkout. The pull request contributes one thing: the text of
+# Formula/revkeen.rb, read as data and never executed.
+#
+# Do not add to this workflow: a step that runs anything from `proposed/`
+# (brew, ruby, a script), a secret, or a permission beyond the two below.
+# Evaluating the proposed formula is formula-audit.yml's job, on `pull_request`.
+
+on:
+  pull_request_target:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: formula-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  formula-check:
+    name: Formula check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the base branch (the verifier)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+
+      # Not actions/checkout: under `pull_request_target` it refuses a fork's head
+      # commit, and this job needs one file's text, not a working tree. The head
+      # commit is readable through the base repository (refs/pull/<n>/head).
+      # The file is looked up in the git tree, not the contents API, which would
+      # follow a symlink and return its target's text.
+      - name: Read the proposed formula as data
+        if: github.event_name == 'pull_request_target'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE_AT_HEAD: repos/${{ github.repository }}/git/trees/${{ github.event.pull_request.head.sha }}?recursive=1
+          BLOBS: repos/${{ github.repository }}/git/blobs
+        run: |
+          set -euo pipefail
+          blob="$(gh api "$TREE_AT_HEAD" --jq '.tree[] | select(.path == "Formula/revkeen.rb" and .type == "blob" and (.mode == "100644" or .mode == "100755")) | .sha')"
+          if ! [[ "$blob" =~ ^[0-9a-f]{40,64}$ ]]; then
+            echo "::error::Formula/revkeen.rb is not a regular file at the pull request head"
+            exit 1
+          fi
+          mkdir -p proposed/Formula
+          gh api -H "Accept: application/vnd.github.raw" "$BLOBS/$blob" > proposed/Formula/revkeen.rb
+
+      # A formula change travels alone, so a release pull request cannot also
+      # carry a change to this workflow or to the verifier.
+      - name: Require a formula change to be the only change
+        if: github.event_name == 'pull_request_target'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          set -euo pipefail
+          gh api --paginate "$PR_FILES" --jq '.[] | .filename, (.previous_filename // empty)' \
+            | node .github/scripts/verify-formula.mjs --changed-files
+
+      - name: Verify formula URLs and digests against the CLI release
+        env:
+          FORMULA: ${{ github.event_name == 'pull_request_target' && 'proposed/Formula/revkeen.rb' || 'Formula/revkeen.rb' }}
+        run: node .github/scripts/verify-formula.mjs "$FORMULA"
