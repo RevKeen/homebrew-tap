@@ -1,0 +1,43 @@
+name: Formula audit
+
+# `brew audit` and `brew style` evaluate the proposed formula, which is Ruby from
+# the pull request. So this runs on `pull_request`, with a read-only token and no
+# secret, and is NOT the required check: a pull request can edit this file.
+# The required check is formula-check.yml, which runs from the base branch.
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formula-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  formula-audit:
+    name: Formula audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # main, 7 Dec 2026
+
+      - name: Audit and style
+        run: |
+          set -euo pipefail
+          # "specs" is skipped: it refuses the explicit `version` GoReleaser always
+          # writes ("redundant with version scanned from URL"). Formula check
+          # verifies every url and sha256.
+          brew audit --strict --except=specs --formula revkeen/tap/revkeen
+          brew style revkeen/tap
